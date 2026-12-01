@@ -1,0 +1,38 @@
+name: Patch camera lib
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - camera.s5e8835.so
+      - .github/workflows/patch-a35.yml
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Patch lib
+        run: |
+          python patch_s5e.py camera.s5e8835.so \
+            --hardware-level LEVEL_3 \
+            --enable-cap RAW YUVReprocessing \
+            --lib-name camera.s5e8835.so \
+            --model A35 \
+            --android-version 15 \
+            --version 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camera-a35
+          path: |
+            camera.s5e8835_patched.so
+            Module_A35.zip
