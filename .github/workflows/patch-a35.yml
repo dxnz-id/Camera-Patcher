@@ -22,13 +22,19 @@ jobs:
 
       - name: Patch lib
         run: |
+          set -o pipefail
           python patch_s5e.py camera.s5e8835.so \
             --hardware-level LEVEL_3 \
             --enable-cap RAW YUVReprocessing \
             --lib-name camera.s5e8835.so \
             --model A35 \
             --android-version 15 \
-            --version 1
+            --version 1 2>&1 | tee patch.log || {
+            tail -n 40 patch.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
 
       - uses: actions/upload-artifact@v4
         with:
