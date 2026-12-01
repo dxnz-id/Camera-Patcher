@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - camera.s5e8835.so
+      - requirements.txt
       - .github/workflows/patch-a35.yml
 
 jobs:
