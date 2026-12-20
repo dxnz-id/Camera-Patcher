@@ -70,6 +70,34 @@ NO_WRITE_FIRST = {
 }
 
 
+def build_plt_map(elf, data):
+    rela = elf.get_section_by_name('.rela.plt')
+    dynsym = elf.get_section_by_name('.dynsym')
+    plt = elf.get_section_by_name('.plt')
+    if rela is None or dynsym is None or plt is None:
+        return {}
+    got2name = {r['r_offset']: dynsym.get_symbol(r['r_info_sym']).name
+                for r in rela.iter_relocations()}
+    name2addr = {}
+    for i in range(dynsym.num_symbols()):
+        sym = dynsym.get_symbol(i)
+        if sym['st_value']:
+            name2addr.setdefault(sym.name, sym['st_value'])
+    md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+    md.detail = True
+    body = data[plt['sh_offset']:plt['sh_offset'] + plt['sh_size']]
+    plt_map = {}
+    page = 0
+    for ins in md.disasm(body, plt['sh_addr']):
+        if ins.mnemonic == 'adrp':
+            page = ins.operands[1].imm
+        elif ins.mnemonic == 'ldr' and ins.operands[1].type == ARM64_OP_MEM:
+            name = got2name.get(page + ins.operands[1].mem.disp)
+            if name in name2addr:
+                plt_map[ins.address] = name2addr[name]
+    return plt_map
+
+
 def load(path):
     with open(path, 'rb') as f:
         data = f.read()
@@ -88,7 +116,8 @@ def load(path):
                 if sym['st_info']['type'] == 'STT_FUNC' and sym['st_value']:
                     funcs.append((sym['st_value'], sym['st_size'], sym.name))
         funcs.sort()
-    return data, sections, funcs
+        plt_map = build_plt_map(elf, data)
+    return data, sections, funcs, plt_map
 
 
 def make_off_to_va(sections):
@@ -330,6 +359,13 @@ def dump_context(data, sections, md, va, floor_func,
     return lines
 
 
+def find_callers(bl_map, plt_map, v):
+    return sorted(set(bl_map.get(v, [])) | {
+        src for tgt, srcs in bl_map.items()
+        if plt_map.get(tgt) == v for src in srcs
+    })
+
+
 def print_entries(data, sections, md, site, branches, floor_func,
                   indent='   '):
     entries = sorted(
@@ -351,7 +387,7 @@ def main():
         print(__doc__)
         return 1
     path = sys.argv[1]
-    data, sections, funcs = load(path)
+    data, sections, funcs, plt_map = load(path)
     off_to_va = make_off_to_va(sections)
     floor_func = make_floor_func(funcs)
     targets = collect_targets(data, sections, off_to_va)
@@ -441,7 +477,7 @@ def main():
         if start is None:
             print()
             continue
-        callers = sorted(set(bl_map.get(start, [])))
+        callers = find_callers(bl_map, plt_map, start)
         if not callers:
             callers = sorted(t for t in bl_map if start < t < start + 0x20)
         for c in callers:
@@ -494,24 +530,26 @@ def main():
         print(f'   {hex(v)} {hex(sz)} {name}')
     print()
 
-    print('# Constructor callers')
+    print('# Selector symbol callers (direct + PLT)')
     for v, sz, name in matched:
-        if 'C1' not in name and 'C2' not in name:
+        callers = find_callers(bl_map, plt_map, v)
+        if not callers:
             continue
-        callers = sorted(set(bl_map.get(v, [])))
         print(f'== {name} @ {hex(v)}: {len(callers)} callers')
-        for c in callers:
+        for c in callers[:6]:
             fname, _ = floor_func(c)
             print(f'   {hex(c)} ({fname})')
             for line in dump_context(data, sections, md, c, floor_func,
                                      before=200, after=16):
                 print(line)
+        if len(callers) > 6:
+            print('   more: ' + ' '.join(hex(c) for c in callers[6:]))
         print()
 
     print('# Callers of functions that reference targets')
     for faddr, fname in sorted(reported_funcs.items(), key=lambda x: x[1]):
         callers = sorted(set(
-            floor_func(src)[0] for src in bl_map.get(faddr, [])
+            floor_func(src)[0] for src in find_callers(bl_map, plt_map, faddr)
         ))
         if callers:
             print(f'   {fname} ({hex(faddr)}) <- {", ".join(callers)}')
