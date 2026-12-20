@@ -88,9 +88,11 @@ def build_plt_map(elf, data):
     body = data[plt['sh_offset']:plt['sh_offset'] + plt['sh_size']]
     plt_map = {}
     regs = {}
+    stub = 0
     for ins in md.disasm(body, plt['sh_addr']):
         ops = ins.operands
         if ins.mnemonic == 'adrp':
+            stub = ins.address
             regs[ops[0].reg] = ops[1].imm
         elif (ins.mnemonic == 'add' and len(ops) == 3
               and ops[1].type == ARM64_OP_REG
@@ -102,7 +104,7 @@ def build_plt_map(elf, data):
             if base is not None:
                 name = got2name.get(base + ops[1].mem.disp)
                 if name in name2addr:
-                    plt_map[ins.address] = name2addr[name]
+                    plt_map[stub] = name2addr[name]
     return plt_map
 
 
