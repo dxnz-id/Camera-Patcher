@@ -50,8 +50,9 @@ FUNCTION_PATTERNS = [
 ]
 FUNC_BODY_BYTES = 0x400
 
-DUMP_SYMBOL_PATTERNS = [b'requestCaptureInternal', b'RequestCaptureInternal']
-DUMP_SIZE = 0x2000
+DUMP_SYMBOL_PATTERNS = [b'requestCaptureInternal', b'RequestCaptureInternal',
+                       b'onSetSessionParameter', b'createInternal']
+DUMP_SIZE = 0x2800
 CALLER_SYMBOL = (
     '_ZN26VendorCaptureFrameSelector24onRequestCaptureInternalER5Frame'
 )
