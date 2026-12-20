@@ -87,14 +87,22 @@ def build_plt_map(elf, data):
     md.detail = True
     body = data[plt['sh_offset']:plt['sh_offset'] + plt['sh_size']]
     plt_map = {}
-    page = 0
+    regs = {}
     for ins in md.disasm(body, plt['sh_addr']):
+        ops = ins.operands
         if ins.mnemonic == 'adrp':
-            page = ins.operands[1].imm
-        elif ins.mnemonic == 'ldr' and ins.operands[1].type == ARM64_OP_MEM:
-            name = got2name.get(page + ins.operands[1].mem.disp)
-            if name in name2addr:
-                plt_map[ins.address] = name2addr[name]
+            regs[ops[0].reg] = ops[1].imm
+        elif (ins.mnemonic == 'add' and len(ops) == 3
+              and ops[1].type == ARM64_OP_REG
+              and ops[2].type == ARM64_OP_IMM
+              and ops[1].reg in regs):
+            regs[ops[0].reg] = regs[ops[1].reg] + ops[2].imm
+        elif ins.mnemonic == 'ldr' and ops[1].type == ARM64_OP_MEM:
+            base = regs.get(ops[1].mem.base)
+            if base is not None:
+                name = got2name.get(base + ops[1].mem.disp)
+                if name in name2addr:
+                    plt_map[ins.address] = name2addr[name]
     return plt_map
 
 
@@ -530,7 +538,7 @@ def main():
         print(f'   {hex(v)} {hex(sz)} {name}')
     print()
 
-    print('# Selector symbol callers (direct + PLT)')
+    print(f'# Selector symbol callers (direct + PLT, plt={len(plt_map)})')
     for v, sz, name in matched:
         callers = find_callers(bl_map, plt_map, v)
         if not callers:
