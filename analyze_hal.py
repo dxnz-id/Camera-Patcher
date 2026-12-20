@@ -270,6 +270,22 @@ def dump_context(data, sections, md, va, floor_func,
     return lines
 
 
+def print_entries(data, sections, md, site, branches, floor_func,
+                  indent='   '):
+    entries = sorted(
+        (b for b in branches if 0 <= site - b[2] <= 0x400),
+        key=lambda b: site - b[2],
+    )[:6]
+    if not entries:
+        return
+    print(f'{indent}entry branches into block:')
+    for baddr, bm, btgt in entries:
+        print(f'{indent} {hex(baddr)}: {bm} -> {hex(btgt)}')
+        for line in dump_context(data, sections, md, baddr, floor_func,
+                                 before=96, after=12):
+            print(line)
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__)
@@ -307,18 +323,7 @@ def main():
                 print(line)
             if any(k in targets[va] for k in
                    ('LongExposureShot', 'exposureTable', 'exposureTimeRange')):
-                entries = sorted(
-                    (b for b in branches if 0 <= site - b[2] <= 0x400),
-                    key=lambda b: site - b[2],
-                )[:6]
-                if entries:
-                    print('   entry branches into block:')
-                    for baddr, bm, btgt in entries:
-                        print(f'    {hex(baddr)}: {bm} -> {hex(btgt)}')
-                        for line in dump_context(
-                                data, sections, md, baddr, floor_func,
-                                before=96, after=12):
-                            print(line)
+                print_entries(data, sections, md, site, branches, floor_func)
         print()
 
     if imm_sites:
@@ -335,8 +340,10 @@ def main():
                     reported_funcs.setdefault(faddr, fname)
                 for line in dump_context(
                         data, sections, md, site, floor_func,
-                        before=16, after=40):
+                        before=96, after=56):
                     print(line)
+                print_entries(data, sections, md, site, branches,
+                              floor_func, indent='   ')
             print()
 
     print('# Callers of functions that reference targets')
