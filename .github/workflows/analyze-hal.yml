@@ -1,0 +1,37 @@
+name: Analyze HAL
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - analyze_hal.py
+      - .github/workflows/analyze-hal.yml
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install capstone pyelftools
+
+      - name: Run xref analysis
+        run: python analyze_hal.py camera.s5e8835.so 2>&1 | tee analysis.log
+
+      - name: Publish summary
+        run: |
+          {
+            echo '```'
+            cat analysis.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hal-analysis
+          path: analysis.log
