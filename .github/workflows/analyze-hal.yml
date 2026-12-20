@@ -27,7 +27,8 @@ jobs:
         run: |
           {
             echo '```'
-            cat analysis.log
+            head -c 900000 analysis.log
+            echo
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

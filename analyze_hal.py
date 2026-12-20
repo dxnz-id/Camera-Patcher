@@ -21,6 +21,13 @@ TARGET_PATTERNS = [
     b'sensorInfoExposureTimeRange',
     b'exposureTimeRange',
     b'exposureTable',
+    b'updateCaptureMode',
+    b'translateControlDynamicShotHint',
+    b'requestCaptureInternal',
+    b'convertMetaToShot',
+    b'sendCaptureIntent',
+    b'checkZslFrame',
+    b'refFrame info',
 ]
 # File offsets of the exposure range constants found in camera.s5e8835.so:
 # 166667 / 10000000000 (vendor range) and 30000 / 100000000 (public range)
@@ -30,7 +37,18 @@ TARGET_OFFSETS = [
 ]
 # Exposure-shaped ns values materialized in code (mov/movk); a clamp compare
 # must build one of these in a register first
-VALUE_TARGETS = {30000, 166667, 1000000, 10000000, 100000000, 10000000000}
+VALUE_TARGETS = {30000, 166667, 1000000, 10000000, 100000000, 10000000000,
+                 200000000, 1000000000, 30000000, 100001}
+
+STORE_OFFSETS = {0x202}
+
+FUNCTION_PATTERNS = [
+    b'sendFastShotControlIntent',
+    b'updateCaptureMode',
+    b'requestCaptureInternal',
+    b'translateControlDynamicShotHint',
+]
+FUNC_BODY_BYTES = 0x400
 
 CONTEXT_BEFORE = 208
 CONTEXT_AFTER = 96
@@ -149,6 +167,7 @@ def scan(data, sections, targets, floor_func):
     values = {}
     branches = []
     imm_sites = {}
+    stores = []
 
     def check(t, addr):
         if t in targets:
@@ -197,6 +216,11 @@ def scan(data, sections, targets, floor_func):
                 if ops and ops[-1].type == ARM64_OP_IMM:
                     branches.append((ins.address, ins.mnemonic, ops[-1].imm))
 
+            if (ins.mnemonic in ('str', 'strb', 'strh', 'stur', 'sturb', 'sturh')
+                    and len(ops) == 2 and ops[1].type == ARM64_OP_MEM
+                    and ops[1].mem.disp in STORE_OFFSETS):
+                stores.append((ins.address, ins.mnemonic, ops[1].mem.disp))
+
             if (ins.mnemonic in ('add', 'sub') and len(ops) == 3
                     and ops[1].type == ARM64_OP_REG
                     and ops[2].type == ARM64_OP_IMM):
@@ -240,13 +264,28 @@ def scan(data, sections, targets, floor_func):
             if (ops and ops[0].type == ARM64_OP_REG
                     and ins.mnemonic not in NO_WRITE_FIRST):
                 values.pop(ops[0].reg, None)
-    return xrefs, bl_map, branches, imm_sites
+    return xrefs, bl_map, branches, imm_sites, stores
 
 
 def va_to_off(sections, va):
     for name, addr, soff, size, flags, stype in sections:
         if stype != 'SHT_NOBITS' and addr <= va < addr + size:
             return soff + va - addr
+    return None
+
+
+def find_func_start(data, sections, off_to_va, va, limit=0x20000):
+    off = va_to_off(sections, va)
+    if off is None:
+        return None
+    i = off & ~3
+    end = max(0, off - limit)
+    while i >= end:
+        w = struct.unpack_from('<I', data, i)[0]
+        if (w & 0xFFC07FFF) == 0xA9807BFD:
+            start_va, _ = off_to_va(i)
+            return start_va
+        i -= 4
     return None
 
 
@@ -295,11 +334,12 @@ def main():
     off_to_va = make_off_to_va(sections)
     floor_func = make_floor_func(funcs)
     targets = collect_targets(data, sections, off_to_va)
-    xrefs, bl_map, branches, imm_sites = scan(
+    xrefs, bl_map, branches, imm_sites, stores = scan(
         data, sections, targets, floor_func)
 
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     md.detail = True
+    md.skipdata = True
 
     print(f'# Xref analysis: {path}')
     print(f'targets: {len(targets)}, functions: {len(funcs)}')
@@ -322,7 +362,9 @@ def main():
             for line in dump_context(data, sections, md, site, floor_func):
                 print(line)
             if any(k in targets[va] for k in
-                   ('LongExposureShot', 'exposureTable', 'exposureTimeRange')):
+                   ('LongExposureShot', 'exposureTable', 'exposureTimeRange',
+                    'updateCaptureMode', 'translateControlDynamicShotHint',
+                    'requestCaptureInternal')):
                 print_entries(data, sections, md, site, branches, floor_func)
         print()
 
@@ -345,6 +387,54 @@ def main():
                 print_entries(data, sections, md, site, branches,
                               floor_func, indent='   ')
             print()
+
+    if stores:
+        print('# Stores to flag offset 0x202')
+        for site, mnem, disp in stores[:40]:
+            fname, _ = floor_func(site)
+            print(f'   {hex(site)} ({fname}): {mnem} disp={hex(disp)}')
+            for line in dump_context(data, sections, md, site, floor_func,
+                                     before=96, after=32):
+                print(line)
+            print()
+        if len(stores) > 40:
+            print(f'   ... {len(stores) - 40} more sites omitted')
+        print()
+
+    print('# Function starts and callers')
+    for pat in FUNCTION_PATTERNS:
+        key = pat.decode()
+        sites = sorted(
+            site
+            for va in targets
+            if key in targets[va]
+            for site in xrefs[va]
+        )
+        if not sites:
+            print(f'== {key}: no xrefs')
+            print()
+            continue
+        start = find_func_start(data, sections, off_to_va, sites[0])
+        print(f'== {key}: min xref {hex(sites[0])}, func start '
+              f'{hex(start) if start else "?"}')
+        if start is None:
+            print()
+            continue
+        callers = sorted(set(bl_map.get(start, [])))
+        if not callers:
+            callers = sorted(t for t in bl_map if start < t < start + 0x20)
+        for c in callers:
+            fname, _ = floor_func(c)
+            print(f'   caller {hex(c)} ({fname})')
+            for line in dump_context(data, sections, md, c, floor_func,
+                                     before=200, after=16):
+                print(line)
+        if pat == b'sendFastShotControlIntent':
+            print('   body:')
+            for line in dump_context(data, sections, md, start, floor_func,
+                                     before=0, after=FUNC_BODY_BYTES):
+                print(line)
+        print()
 
     print('# Callers of functions that reference targets')
     for faddr, fname in sorted(reported_funcs.items(), key=lambda x: x[1]):
