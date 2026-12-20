@@ -50,6 +50,12 @@ FUNCTION_PATTERNS = [
 ]
 FUNC_BODY_BYTES = 0x400
 
+DUMP_SYMBOL_PATTERNS = [b'requestCaptureInternal']
+DUMP_SIZE = 0x1800
+CALLER_SYMBOL = (
+    '_ZN26VendorCaptureFrameSelector24onRequestCaptureInternalER5Frame'
+)
+
 CONTEXT_BEFORE = 208
 CONTEXT_AFTER = 96
 
@@ -434,6 +440,36 @@ def main():
             for line in dump_context(data, sections, md, start, floor_func,
                                      before=0, after=FUNC_BODY_BYTES):
                 print(line)
+        print()
+
+    print(f'# Callers of {CALLER_SYMBOL}')
+    sel = next((f for f in funcs if f[2] == CALLER_SYMBOL), None)
+    if sel:
+        v, sz, _ = sel
+        end = v + (sz or DUMP_SIZE)
+        sites = sorted(
+            {src for tgt, srcs in bl_map.items() if v <= tgt < end
+             for src in srcs}
+            | {b[0] for b in branches if v <= b[2] < end}
+        )
+        print(f'   range {hex(v)}-{hex(end)}, {len(sites)} sites')
+        for site in sites:
+            fname, _ = floor_func(site)
+            print(f'   {hex(site)} ({fname})')
+            for line in dump_context(data, sections, md, site, floor_func,
+                                     before=176, after=16):
+                print(line)
+        print()
+
+    print('# Symbol body dumps')
+    for v, sz, name in funcs:
+        if not any(p.decode() in name for p in DUMP_SYMBOL_PATTERNS):
+            continue
+        size = min(sz or DUMP_SIZE, DUMP_SIZE)
+        print(f'== {name} @ {hex(v)} size {hex(sz)} dump {hex(size)}')
+        for line in dump_context(data, sections, md, v, floor_func,
+                                 before=0, after=size):
+            print(line)
         print()
 
     print('# Callers of functions that reference targets')
