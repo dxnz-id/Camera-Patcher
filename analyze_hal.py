@@ -142,6 +142,7 @@ def scan(data, sections, targets, floor_func):
     xrefs = {va: [] for va in targets}
     bl_map = {}
     values = {}
+    branches = []
 
     def check(t, addr):
         if t in targets:
@@ -163,6 +164,11 @@ def scan(data, sections, targets, floor_func):
             if ins.mnemonic == 'bl' and ops and ops[0].type == ARM64_OP_IMM:
                 bl_map.setdefault(ops[0].imm, []).append(ins.address)
 
+            if (ins.mnemonic == 'b' or ins.mnemonic.startswith('b.')
+                    or ins.mnemonic in ('cbz', 'cbnz', 'tbz', 'tbnz')):
+                if ops and ops[-1].type == ARM64_OP_IMM:
+                    branches.append((ins.address, ins.mnemonic, ops[-1].imm))
+
             if (ins.mnemonic in ('add', 'sub') and len(ops) == 3
                     and ops[1].type == ARM64_OP_REG
                     and ops[2].type == ARM64_OP_IMM):
@@ -179,8 +185,11 @@ def scan(data, sections, targets, floor_func):
 
             if ins.mnemonic in ('ldr', 'ldur') and len(ops) == 2:
                 if ops[1].type == ARM64_OP_MEM:
+                    width = ops[0].size or 8
+                    deltas = (0,) if width <= 8 else range(0, width, 4)
                     for v in values.get(ops[1].mem.base, []):
-                        check(v + ops[1].mem.disp, ins.address)
+                        for delta in deltas:
+                            check(v + ops[1].mem.disp + delta, ins.address)
                 elif ops[1].type == ARM64_OP_IMM:
                     check(ops[1].imm, ins.address)
                 values.pop(ops[0].reg, None)
@@ -201,7 +210,7 @@ def scan(data, sections, targets, floor_func):
             if (ops and ops[0].type == ARM64_OP_REG
                     and ins.mnemonic not in NO_WRITE_FIRST):
                 values.pop(ops[0].reg, None)
-    return xrefs, bl_map
+    return xrefs, bl_map, branches
 
 
 def va_to_off(sections, va):
@@ -239,7 +248,7 @@ def main():
     off_to_va = make_off_to_va(sections)
     floor_func = make_floor_func(funcs)
     targets = collect_targets(data, sections, off_to_va)
-    xrefs, bl_map = scan(data, sections, targets, floor_func)
+    xrefs, bl_map, branches = scan(data, sections, targets, floor_func)
 
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     md.detail = True
@@ -264,6 +273,23 @@ def main():
                 reported_funcs.setdefault(faddr, fname)
             for line in dump_context(data, sections, md, site, floor_func):
                 print(line)
+            if any(k in targets[va] for k in
+                   ('LongExposureShot', 'exposureTable', 'exposureTimeRange')):
+                entries = sorted(
+                    (b for b in branches if 0 <= site - b[2] <= 0x400),
+                    key=lambda b: site - b[2],
+                )[:6]
+                if entries:
+                    print('   entry branches into block:')
+                    for baddr, bm, btgt in entries:
+                        print(f'    {hex(baddr)}: {bm} -> {hex(btgt)}')
+                        boff = va_to_off(sections, baddr)
+                        if boff is None or boff < 24:
+                            continue
+                        for ins2 in md.disasm(
+                                data[boff - 24:boff + 8], baddr - 24):
+                            print(f'      {hex(ins2.address)}: '
+                                  f'{ins2.mnemonic} {ins2.op_str}')
         print()
 
     print('# Callers of functions that reference targets')
