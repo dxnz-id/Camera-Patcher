@@ -51,9 +51,10 @@ def load(path):
             for s in elf.iter_sections()
         ]
         funcs = []
-        symtab = elf.get_section_by_name('.symtab')
-        if symtab is not None:
-            for sym in symtab.iter_symbols():
+        for sect in elf.iter_sections():
+            if sect['sh_type'] not in ('SHT_SYMTAB', 'SHT_DYNSYM'):
+                continue
+            for sym in sect.iter_symbols():
                 if sym['st_info']['type'] == 'STT_FUNC' and sym['st_value']:
                     funcs.append((sym['st_value'], sym['st_size'], sym.name))
         funcs.sort()
@@ -85,6 +86,13 @@ def make_floor_func(funcs):
     return floor_func
 
 
+def string_start(data, idx):
+    """Walks back from a pattern match to the start of the C string."""
+    while idx > 0 and 0x20 <= data[idx - 1] <= 0x7e:
+        idx -= 1
+    return idx
+
+
 def collect_targets(data, sections, off_to_va):
     targets = {}
     for pat in TARGET_PATTERNS:
@@ -93,9 +101,11 @@ def collect_targets(data, sections, off_to_va):
             i = data.find(pat, idx)
             if i < 0:
                 break
-            va, sec = off_to_va(i)
-            if va is not None:
-                targets[va] = f'string {pat.decode(errors="replace")!r} ({sec})'
+            # Code references the start of the whole string, not the match
+            for pos in (string_start(data, i), i):
+                va, sec = off_to_va(pos)
+                if va is not None:
+                    targets[va] = f'string {pat.decode(errors="replace")!r} ({sec})'
             idx = i + 1
     for off in TARGET_OFFSETS:
         va, sec = off_to_va(off)
@@ -107,6 +117,20 @@ def collect_targets(data, sections, off_to_va):
             f'const file:{hex(off)} ({sec}) va:{hex(va)} '
             f'value32:{raw4} value64:{raw8}'
         )
+    # Follow pointer tables: any 8-byte slot in the file holding a target
+    # address (e.g. .data.rel.ro log/tag tables) becomes a target too
+    for va in list(targets):
+        label = targets[va]
+        slot = struct.pack('<Q', va)
+        idx = 0
+        while True:
+            i = data.find(slot, idx)
+            if i < 0:
+                break
+            slot_va, sec = off_to_va(i)
+            if slot_va is not None:
+                targets[slot_va] = f'ptr[{hex(va)}] -> {label}'
+            idx = i + 1
     return targets
 
 
