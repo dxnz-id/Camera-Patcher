@@ -538,7 +538,10 @@ def main():
         print(f'   {hex(v)} {hex(sz)} {name}')
     print()
 
-    print(f'# Selector symbol callers (direct + PLT, plt={len(plt_map)})')
+    mset = {v for v, _, _ in matched}
+    print(f'# Selector symbol callers (plt={len(plt_map)}, '
+          f'bl&plt={len(set(bl_map) & set(plt_map))}, '
+          f'matched-in-plt={sum(1 for x in plt_map.values() if x in mset)})')
     for v, sz, name in matched:
         callers = find_callers(bl_map, plt_map, v)
         if not callers:
