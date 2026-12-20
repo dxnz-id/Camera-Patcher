@@ -50,11 +50,12 @@ FUNCTION_PATTERNS = [
 ]
 FUNC_BODY_BYTES = 0x400
 
-DUMP_SYMBOL_PATTERNS = [b'requestCaptureInternal']
-DUMP_SIZE = 0x1800
+DUMP_SYMBOL_PATTERNS = [b'requestCaptureInternal', b'RequestCaptureInternal']
+DUMP_SIZE = 0x2000
 CALLER_SYMBOL = (
     '_ZN26VendorCaptureFrameSelector24onRequestCaptureInternalER5Frame'
 )
+SYMBOL_PATTERNS = [b'Selector', b'FrameKeeper']
 
 CONTEXT_BEFORE = 208
 CONTEXT_AFTER = 96
@@ -236,6 +237,10 @@ def scan(data, sections, targets, floor_func):
                     results = [v + step for v in tracked]
                     for t in results:
                         check(t, ins.address)
+                        if t in VALUE_TARGETS:
+                            sites = imm_sites.setdefault(t, [])
+                            if ins.address not in sites:
+                                sites.append(ins.address)
                     values[ops[0].reg] = results
                 else:
                     values.pop(ops[0].reg, None)
@@ -252,6 +257,16 @@ def scan(data, sections, targets, floor_func):
                             check(v + ops[1].mem.disp + delta, ins.address)
                 elif ops[1].type == ARM64_OP_IMM:
                     check(ops[1].imm, ins.address)
+                    poff = va_to_off(sections, ops[1].imm)
+                    if poff is not None and poff + 8 <= len(data):
+                        for width in (4, 8):
+                            lit = struct.unpack_from(
+                                '<I' if width == 4 else '<Q',
+                                data, poff)[0]
+                            if lit in VALUE_TARGETS:
+                                sites = imm_sites.setdefault(lit, [])
+                                if ins.address not in sites:
+                                    sites.append(ins.address)
                 values.pop(ops[0].reg, None)
                 continue
 
@@ -470,6 +485,27 @@ def main():
         for line in dump_context(data, sections, md, v, floor_func,
                                  before=0, after=size):
             print(line)
+        print()
+
+    print('# Symbols matching Selector/FrameKeeper')
+    matched = [f for f in funcs
+               if any(p.decode() in f[2] for p in SYMBOL_PATTERNS)]
+    for v, sz, name in matched:
+        print(f'   {hex(v)} {hex(sz)} {name}')
+    print()
+
+    print('# Constructor callers')
+    for v, sz, name in matched:
+        if 'C1' not in name and 'C2' not in name:
+            continue
+        callers = sorted(set(bl_map.get(v, [])))
+        print(f'== {name} @ {hex(v)}: {len(callers)} callers')
+        for c in callers:
+            fname, _ = floor_func(c)
+            print(f'   {hex(c)} ({fname})')
+            for line in dump_context(data, sections, md, c, floor_func,
+                                     before=200, after=16):
+                print(line)
         print()
 
     print('# Callers of functions that reference targets')
