@@ -2,8 +2,9 @@
 import argparse
 import enum
 import os
+import struct
 
-from capstone.arm64_const import ARM64_OP_IMM
+from capstone.arm64_const import ARM64_OP_IMM, ARM64_OP_MEM
 from keystone import KsError
 
 from common.android_camera_metadata import SupportedHardwareLevel
@@ -218,6 +219,85 @@ def apply_capabilities_mod(
         mod.start_addr, mod.assemble(lib)
     )
 
+def apply_exposure_10s_mod(lib: Lib):
+    func = lib.find_symbol(
+        r'^_ZN22VendorMetadataToDevice25onConvertMetadataToDevice'
+        r'ERK33MetadataToDeviceConvertOptionInfo'
+        r'R26MetadataConvertContextInfoR16camera2_shot_ext$'
+    )
+    if func is None:
+        abort('Failed to find VendorMetadataToDevice::onConvertMetadataToDevice function')
+    print('[+] Found VendorMetadataToDevice::onConvertMetadataToDevice function')
+
+    block: Block = lib.project.factory.block(func.rebased_addr, size=func.size or 0x4000)
+    insns: list[CsInsn] = block.capstone.insns
+    clamp_stores: list[CsInsn] = []
+    for i, ins in enumerate(insns):
+        if ins.mnemonic != 'str' or len(ins.operands) != 2:
+            continue
+        if ins.operands[1].type != ARM64_OP_MEM or ins.operands[1].mem.disp != 0x1c10:
+            continue
+        if reg_name(ins.operands[0].reg, lib.is_aarch64) != 'q0':
+            continue
+        context = insns[max(0, i - 3):i]
+        has_limit = any(
+            c.mnemonic == 'movk' and len(c.operands) == 2
+            and c.operands[1].type == ARM64_OP_IMM and c.operands[1].imm == 0x5f5
+            for c in context
+        )
+        if has_limit:
+            clamp_stores.append(ins)
+
+    if len(clamp_stores) != 1:
+        abort(f'Expected exactly one 100ms clamp store, found {len(clamp_stores)}')
+
+    lib.apply_patch(
+        VirtualAddress(clamp_stores[0].address, True),
+        asm('NOP', lib.is_aarch64),
+    )
+    print('- Removed the 100ms exposure clamp in onConvertMetadataToDevice')
+
+    sensor = lib.find_symbol(
+        r'^_ZNK18VendorSensorIMX8826createE'
+        r'R19SensorAttributeInfoRK28VendorHalCameraAttributeInfo$'
+    )
+    if sensor is None:
+        abort('Failed to find VendorSensorIMX882::create function')
+    print('[+] Found VendorSensorIMX882::create function')
+
+    block = lib.project.factory.block(sensor.rebased_addr, size=sensor.size or 0x4000)
+    insns = block.capstone.insns
+    range_loads: list[tuple[CsInsn, CsInsn]] = []
+    for i, ins in enumerate(insns):
+        if ins.mnemonic != 'ldr' or len(ins.operands) != 2:
+            continue
+        if ins.operands[1].type != ARM64_OP_MEM or ins.operands[1].mem.disp != 0x970:
+            continue
+        base_reg = ins.operands[1].mem.base
+        for prev in reversed(insns[max(0, i - 8):i]):
+            if prev.mnemonic == 'adrp' and prev.operands[0].reg == base_reg:
+                range_loads.append((prev, ins))
+                break
+
+    if len(range_loads) == 0:
+        abort('Failed to find the exposure range load in VendorSensorIMX882::create')
+
+    expected = struct.pack('<Q', 100_000_000)
+    range_va = None
+    for adrp, ldr in range_loads:
+        candidate = (adrp.operands[1].imm & ~0xFFF) + ldr.operands[1].mem.disp
+        if lib.read_bytes(VirtualAddress(candidate + 8, True), 8) == expected:
+            range_va = candidate
+            break
+    if range_va is None:
+        abort('Failed to locate the exposure range constant')
+
+    lib.apply_patch(
+        VirtualAddress(range_va + 8, True),
+        struct.pack('<Q', 10_000_000_000),
+    )
+    print('- Advertised exposureTimeRange max widened from 100ms to 10s')
+
 ########################################################################
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -246,6 +326,10 @@ def parse_args() -> argparse.Namespace:
         nargs='+',
         metavar='CAPABILITY',
         help='The capabilities that will be enabled, separated by space.'
+    )
+    mod_options.add_argument(
+        '--exposure-10s', action='store_true',
+        help='Remove the 100ms exposure clamp and advertise a 10s exposure range'
     )
 
     module_options = parser.add_argument_group(
@@ -279,7 +363,8 @@ def parse_args() -> argparse.Namespace:
 def main():
     args = parse_args()
     if (args.hardware_level is None and
-        args.enable_cap is None):
+        args.enable_cap is None and
+        not args.exposure_10s):
         abort('No modifications specified')
 
     out_libs: list[str] = []
@@ -297,12 +382,15 @@ def main():
             # So far I haven't found any 32-bit camera.s5eXXXX.so lib
             abort('32-bit libs are not supported')
 
-        mod = create_mod_cave(lib)
-        apply_capabilities_mod(
-            lib=lib, mod=mod,
-            hw_level=args.hardware_level,
-            enable_capabilities=args.enable_cap,
-        )
+        if args.hardware_level is not None or args.enable_cap is not None:
+            mod = create_mod_cave(lib)
+            apply_capabilities_mod(
+                lib=lib, mod=mod,
+                hw_level=args.hardware_level,
+                enable_capabilities=args.enable_cap,
+            )
+        if args.exposure_10s:
+            apply_exposure_10s_mod(lib)
 
         base, _ = os.path.splitext(file.name)
         output_path = f'{base}_patched.so'
@@ -323,6 +411,8 @@ def main():
             mods.append('enables ' + ', '.join([x.name for x in args.enable_cap]))
         if args.hardware_level is not None:
             mods.append(f'sets hardware level to {args.hardware_level.name}')
+        if args.exposure_10s:
+            mods.append('unlocks 10s exposure for third-party apps')
 
         create_magisk_module(
             lib_name='hw/' + args.lib_name,

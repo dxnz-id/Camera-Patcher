@@ -5,6 +5,8 @@ on:
   push:
     paths:
       - camera.s5e8835.so
+      - patch_s5e.py
+      - common/**
       - requirements.txt
       - .github/workflows/patch-a35.yml
 
@@ -27,6 +29,7 @@ jobs:
           python patch_s5e.py camera.s5e8835.so \
             --hardware-level LEVEL_3 \
             --enable-cap RAW YUVReprocessing \
+            --exposure-10s \
             --lib-name camera.s5e8835.so \
             --model A35 \
             --android-version 15 \

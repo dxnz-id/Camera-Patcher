@@ -334,6 +334,13 @@ class Lib:
         if len(self._bytes) != self._bytes_len:
             abort('The size of the patched lib was modified')
 
+    def read_bytes(self, addr: VirtualAddress, size: int) -> bytes:
+        """Reads `size` bytes at the given address from the lib."""
+        file_address = self.lib.addr_to_offset(addr.rebased_addr(self))
+        if file_address is None:
+            abort(f'Failed to convert address {addr} to file offset')
+        return bytes(self._bytes[file_address:file_address + size])
+
     def write_to_file(self, output_path: str):
         """Writes the patched lib to the specified output path."""
         if os.path.exists(output_path):
