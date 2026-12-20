@@ -185,7 +185,9 @@ def scan(data, sections, targets, floor_func):
 
             if ins.mnemonic in ('ldr', 'ldur') and len(ops) == 2:
                 if ops[1].type == ARM64_OP_MEM:
-                    width = ops[0].size or 8
+                    rn = ins.reg_name(ops[0].reg) or ''
+                    width = (16 if rn.startswith(('q', 'v'))
+                             else 4 if rn.startswith('w') else 8)
                     deltas = (0,) if width <= 8 else range(0, width, 4)
                     for v in values.get(ops[1].mem.base, []):
                         for delta in deltas:
