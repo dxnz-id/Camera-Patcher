@@ -9,7 +9,9 @@ import struct
 import sys
 
 from capstone import CS_ARCH_ARM64, CS_MODE_ARM, Cs
-from capstone.arm64_const import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG
+from capstone.arm64_const import (
+    ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG, ARM64_SFT_INVALID,
+)
 from elftools.elf.elffile import ELFFile
 
 TARGET_PATTERNS = [
@@ -26,6 +28,9 @@ TARGET_OFFSETS = [
     0x1566f8, 0x156838, 0x156848, 0x156960, 0x156968,
     0x156970, 0x156978, 0x156d78, 0x156f48, 0x157288,
 ]
+# Exposure-shaped ns values materialized in code (mov/movk); a clamp compare
+# must build one of these in a register first
+VALUE_TARGETS = {30000, 166667, 1000000, 10000000, 100000000, 10000000000}
 
 CONTEXT_BEFORE = 208
 CONTEXT_AFTER = 96
@@ -143,6 +148,7 @@ def scan(data, sections, targets, floor_func):
     bl_map = {}
     values = {}
     branches = []
+    imm_sites = {}
 
     def check(t, addr):
         if t in targets:
@@ -159,6 +165,28 @@ def scan(data, sections, targets, floor_func):
                     imm & ~0xFFF,
                     (ins.address & ~0xFFF) + imm,
                 })
+                continue
+
+            if (ins.mnemonic in ('mov', 'movz', 'movk')
+                    and len(ops) == 2 and ops[1].type == ARM64_OP_IMM):
+                sh = (ops[1].shift.value
+                      if ops[1].shift.type != ARM64_SFT_INVALID else 0)
+                imm = ops[1].imm << sh
+                if ins.mnemonic == 'movk':
+                    tracked = values.get(ops[0].reg)
+                    if tracked:
+                        mask = 0xFFFF << sh
+                        values[ops[0].reg] = [(v & ~mask) | imm
+                                              for v in tracked]
+                    else:
+                        values.pop(ops[0].reg, None)
+                else:
+                    values[ops[0].reg] = [imm]
+                for v in values.get(ops[0].reg, []):
+                    if v in VALUE_TARGETS:
+                        sites = imm_sites.setdefault(v, [])
+                        if ins.address not in sites:
+                            sites.append(ins.address)
                 continue
 
             if ins.mnemonic == 'bl' and ops and ops[0].type == ARM64_OP_IMM:
@@ -212,7 +240,7 @@ def scan(data, sections, targets, floor_func):
             if (ops and ops[0].type == ARM64_OP_REG
                     and ins.mnemonic not in NO_WRITE_FIRST):
                 values.pop(ops[0].reg, None)
-    return xrefs, bl_map, branches
+    return xrefs, bl_map, branches, imm_sites
 
 
 def va_to_off(sections, va):
@@ -222,21 +250,22 @@ def va_to_off(sections, va):
     return None
 
 
-def dump_context(data, sections, md, va, floor_func):
+def dump_context(data, sections, md, va, floor_func,
+                 before=CONTEXT_BEFORE, after=CONTEXT_AFTER):
     off = va_to_off(sections, va)
     if off is None:
         return []
-    start_off = max(0, off - CONTEXT_BEFORE)
+    start_off = max(0, off - before)
     start_va = va - (off - start_off)
     lines = []
-    for ins in md.disasm(data[start_off:off + CONTEXT_AFTER], start_va):
+    for ins in md.disasm(data[start_off:off + after], start_va):
         marker = '  <<' if ins.address == va else ''
         func_at, _ = floor_func(ins.address)
         lines.append(
             f'    {hex(ins.address)} ({func_at}): '
             f'{ins.mnemonic} {ins.op_str}{marker}'
         )
-        if ins.address > va + CONTEXT_AFTER:
+        if ins.address > va + after:
             break
     return lines
 
@@ -250,7 +279,8 @@ def main():
     off_to_va = make_off_to_va(sections)
     floor_func = make_floor_func(funcs)
     targets = collect_targets(data, sections, off_to_va)
-    xrefs, bl_map, branches = scan(data, sections, targets, floor_func)
+    xrefs, bl_map, branches, imm_sites = scan(
+        data, sections, targets, floor_func)
 
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     md.detail = True
@@ -261,7 +291,7 @@ def main():
 
     reported_funcs = {}
     for va in sorted(targets):
-        print(f'== {targets[va]}')
+        print(f'== {targets[va]} @ {hex(va)}')
         sites = xrefs[va]
         if not sites:
             print('   (no ADRP xrefs found)')
@@ -285,14 +315,29 @@ def main():
                     print('   entry branches into block:')
                     for baddr, bm, btgt in entries:
                         print(f'    {hex(baddr)}: {bm} -> {hex(btgt)}')
-                        boff = va_to_off(sections, baddr)
-                        if boff is None or boff < 24:
-                            continue
-                        for ins2 in md.disasm(
-                                data[boff - 24:boff + 8], baddr - 24):
-                            print(f'      {hex(ins2.address)}: '
-                                  f'{ins2.mnemonic} {ins2.op_str}')
+                        for line in dump_context(
+                                data, sections, md, baddr, floor_func,
+                                before=96, after=12):
+                            print(line)
         print()
+
+    if imm_sites:
+        print('# Materialized exposure constants')
+        for val in sorted(imm_sites):
+            all_sites = imm_sites[val]
+            shown = all_sites[:12]
+            print(f'== imm {val} ({len(all_sites)} sites, '
+                  f'showing {len(shown)})')
+            for site in shown:
+                fname, faddr = floor_func(site)
+                print(f'   at {hex(site)} in {fname}')
+                if faddr is not None:
+                    reported_funcs.setdefault(faddr, fname)
+                for line in dump_context(
+                        data, sections, md, site, floor_func,
+                        before=16, after=40):
+                    print(line)
+            print()
 
     print('# Callers of functions that reference targets')
     for faddr, fname in sorted(reported_funcs.items(), key=lambda x: x[1]):
