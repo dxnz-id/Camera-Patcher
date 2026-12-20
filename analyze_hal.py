@@ -28,6 +28,8 @@ TARGET_PATTERNS = [
     b'sendCaptureIntent',
     b'checkZslFrame',
     b'refFrame info',
+    b'samsungcamera',
+    b'isSamsungCamera',
 ]
 # File offsets of the exposure range constants found in camera.s5e8835.so:
 # 166667 / 10000000000 (vendor range) and 30000 / 100000000 (public range)
