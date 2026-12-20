@@ -27,7 +27,7 @@ TARGET_OFFSETS = [
     0x156970, 0x156978, 0x156d78, 0x156f48, 0x157288,
 ]
 
-CONTEXT_BEFORE = 64
+CONTEXT_BEFORE = 208
 CONTEXT_AFTER = 96
 
 # Instructions that do not write their first operand
@@ -141,7 +141,11 @@ def scan(data, sections, targets, floor_func):
 
     xrefs = {va: [] for va in targets}
     bl_map = {}
-    pages = {}
+    values = {}
+
+    def check(t, addr):
+        if t in targets:
+            xrefs[t].append(addr)
 
     for name, addr, off, size, flags, stype in sections:
         if not (flags & 0x4):  # SHF_EXECINSTR
@@ -150,7 +154,7 @@ def scan(data, sections, targets, floor_func):
             ops = ins.operands
             if ins.mnemonic == 'adrp' and len(ops) == 2 and ops[1].type == ARM64_OP_IMM:
                 imm = ops[1].imm
-                pages[ops[0].reg] = sorted({
+                values[ops[0].reg] = sorted({
                     imm & ~0xFFF,
                     (ins.address & ~0xFFF) + imm,
                 })
@@ -159,28 +163,44 @@ def scan(data, sections, targets, floor_func):
             if ins.mnemonic == 'bl' and ops and ops[0].type == ARM64_OP_IMM:
                 bl_map.setdefault(ops[0].imm, []).append(ins.address)
 
-            if (ins.mnemonic == 'add' and len(ops) == 3
+            if (ins.mnemonic in ('add', 'sub') and len(ops) == 3
                     and ops[1].type == ARM64_OP_REG
                     and ops[2].type == ARM64_OP_IMM):
-                for page in pages.get(ops[1].reg, []):
-                    t = page + ops[2].imm
-                    if t in targets:
-                        xrefs[t].append(ins.address)
-                pages.pop(ops[0].reg, None)
+                tracked = values.get(ops[1].reg)
+                if tracked:
+                    step = ops[2].imm if ins.mnemonic == 'add' else -ops[2].imm
+                    results = [v + step for v in tracked]
+                    for t in results:
+                        check(t, ins.address)
+                    values[ops[0].reg] = results
+                else:
+                    values.pop(ops[0].reg, None)
                 continue
 
-            if (ins.mnemonic == 'ldr' and len(ops) == 2
-                    and ops[1].type == ARM64_OP_MEM):
-                for page in pages.get(ops[1].mem.base, []):
-                    t = page + ops[1].mem.disp
-                    if t in targets:
-                        xrefs[t].append(ins.address)
-                pages.pop(ops[0].reg, None)
+            if ins.mnemonic in ('ldr', 'ldur') and len(ops) == 2:
+                if ops[1].type == ARM64_OP_MEM:
+                    for v in values.get(ops[1].mem.base, []):
+                        check(v + ops[1].mem.disp, ins.address)
+                elif ops[1].type == ARM64_OP_IMM:
+                    check(ops[1].imm, ins.address)
+                values.pop(ops[0].reg, None)
+                continue
+
+            if (ins.mnemonic in ('ldp', 'ldpsw') and len(ops) == 3
+                    and ops[2].type == ARM64_OP_MEM):
+                for v in values.get(ops[2].mem.base, []):
+                    base = v + ops[2].mem.disp
+                    check(base, ins.address)
+                    check(base + 4, ins.address)
+                    check(base + 8, ins.address)
+                values.pop(ops[0].reg, None)
+                if ops[1].type == ARM64_OP_REG:
+                    values.pop(ops[1].reg, None)
                 continue
 
             if (ops and ops[0].type == ARM64_OP_REG
                     and ins.mnemonic not in NO_WRITE_FIRST):
-                pages.pop(ops[0].reg, None)
+                values.pop(ops[0].reg, None)
     return xrefs, bl_map
 
 
