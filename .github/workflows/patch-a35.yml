@@ -31,6 +31,7 @@ jobs:
             --enable-cap RAW YUVReprocessing \
             --exposure-10s \
             --force-samsung-camera \
+            --force-long-exposure \
             --lib-name camera.s5e8835.so \
             --model A35 \
             --android-version 15 \

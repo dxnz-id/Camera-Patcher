@@ -312,6 +312,20 @@ def apply_force_samsung_camera_mod(lib: Lib):
     lib.apply_patch(branch_addr, asm(f'b #{offset}', lib.is_aarch64))
     print('- Forced isSamsungCamera=true when the rawParam key is absent')
 
+def apply_force_long_exposure_mod(lib: Lib):
+    branch_addr = VirtualAddress(0x47a5c8, False)
+    expected = b'\xa1\x00\x00\x54'
+    actual = lib.read_bytes(branch_addr, 4)
+    if actual != expected:
+        abort(
+            f'Unexpected instruction at long-exposure flag branch: '
+            f'got {actual.hex()}'
+        )
+    target = VirtualAddress(0x47a5d4, False)
+    offset = branch_addr.calculate_offset(lib, target)
+    lib.apply_patch(branch_addr, asm(f'b.ne #{offset}', lib.is_aarch64))
+    print('- Enabled the long-exposure flag for any shooting mode')
+
 ########################################################################
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -349,6 +363,10 @@ def parse_args() -> argparse.Namespace:
         '--force-samsung-camera', action='store_true',
         help='Treat every client as the Samsung camera app'
     )
+    mod_options.add_argument(
+        '--force-long-exposure', action='store_true',
+        help='Enable the vendor long-exposure path for any shooting mode'
+    )
 
     module_options = parser.add_argument_group(
         'Magisk Module',
@@ -383,7 +401,8 @@ def main():
     if (args.hardware_level is None and
         args.enable_cap is None and
         not args.exposure_10s and
-        not args.force_samsung_camera):
+        not args.force_samsung_camera and
+        not args.force_long_exposure):
         abort('No modifications specified')
 
     out_libs: list[str] = []
@@ -412,6 +431,8 @@ def main():
             apply_exposure_10s_mod(lib)
         if args.force_samsung_camera:
             apply_force_samsung_camera_mod(lib)
+        if args.force_long_exposure:
+            apply_force_long_exposure_mod(lib)
 
         base, _ = os.path.splitext(file.name)
         output_path = f'{base}_patched.so'
@@ -436,6 +457,8 @@ def main():
             mods.append('unlocks 10s exposure for third-party apps')
         if args.force_samsung_camera:
             mods.append('routes third-party requests like the Samsung camera')
+        if args.force_long_exposure:
+            mods.append('enables the vendor long-exposure path for manual shots')
 
         create_magisk_module(
             lib_name='hw/' + args.lib_name,
