@@ -30,6 +30,12 @@ TARGET_PATTERNS = [
     b'refFrame info',
     b'samsungcamera',
     b'isSamsungCamera',
+    b'zsl-like capture mode',
+    b'filterNoneOISCaptureMode',
+    b'samsung.android.control.shootingMode',
+    b'shootingMode',
+    b'NORMAL_ONLY',
+    b'OIS_ONLY',
 ]
 # File offsets of the exposure range constants found in camera.s5e8835.so:
 # 166667 / 10000000000 (vendor range) and 30000 / 100000000 (public range)
@@ -49,6 +55,8 @@ FUNCTION_PATTERNS = [
     b'updateCaptureMode',
     b'requestCaptureInternal',
     b'translateControlDynamicShotHint',
+    b'filterNoneOISCaptureMode',
+    b'shootingMode',
 ]
 FUNC_BODY_BYTES = 0x400
 
@@ -434,7 +442,8 @@ def main():
             if any(k in targets[va] for k in
                    ('LongExposureShot', 'exposureTable', 'exposureTimeRange',
                     'updateCaptureMode', 'translateControlDynamicShotHint',
-                    'requestCaptureInternal')):
+                    'requestCaptureInternal', 'zsl-like', 'shootingMode',
+                    'NORMAL_ONLY')):
                 print_entries(data, sections, md, site, branches, floor_func)
         print()
 
