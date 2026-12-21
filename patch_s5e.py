@@ -301,8 +301,13 @@ def apply_exposure_10s_mod(lib: Lib):
 def apply_force_samsung_camera_mod(lib: Lib):
     branch_addr = VirtualAddress(0x4b9ebc, True)
     expected = b'\x25\x00\x00\x14'
-    if lib.read_bytes(branch_addr, 4) != expected:
-        abort('Unexpected instruction at onSetParameters key-absent branch')
+    actual = lib.read_bytes(branch_addr, 4)
+    if actual != expected:
+        offset = lib.lib.addr_to_offset(branch_addr.rebased_addr(lib))
+        abort(
+            f'Unexpected instruction at onSetParameters key-absent branch: '
+            f'got {actual.hex()} at offset {offset}'
+        )
     target = VirtualAddress(0x4b9f40, True)
     offset = branch_addr.calculate_offset(lib, target)
     lib.apply_patch(branch_addr, asm(f'b #{offset}', lib.is_aarch64))
