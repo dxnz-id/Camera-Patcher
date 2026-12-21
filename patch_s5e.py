@@ -298,6 +298,16 @@ def apply_exposure_10s_mod(lib: Lib):
     )
     print('- Advertised exposureTimeRange max widened from 100ms to 10s')
 
+def apply_force_samsung_camera_mod(lib: Lib):
+    branch_addr = VirtualAddress(0x4b9ebc, True)
+    expected = b'\x25\x00\x00\x14'
+    if lib.read_bytes(branch_addr, 4) != expected:
+        abort('Unexpected instruction at onSetParameters key-absent branch')
+    target = VirtualAddress(0x4b9f40, True)
+    offset = branch_addr.calculate_offset(lib, target)
+    lib.apply_patch(branch_addr, asm(f'b #{offset}', lib.is_aarch64))
+    print('- Forced isSamsungCamera=true when the rawParam key is absent')
+
 ########################################################################
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -330,6 +340,10 @@ def parse_args() -> argparse.Namespace:
     mod_options.add_argument(
         '--exposure-10s', action='store_true',
         help='Remove the 100ms exposure clamp and advertise a 10s exposure range'
+    )
+    mod_options.add_argument(
+        '--force-samsung-camera', action='store_true',
+        help='Treat every client as the Samsung camera app'
     )
 
     module_options = parser.add_argument_group(
@@ -364,7 +378,8 @@ def main():
     args = parse_args()
     if (args.hardware_level is None and
         args.enable_cap is None and
-        not args.exposure_10s):
+        not args.exposure_10s and
+        not args.force_samsung_camera):
         abort('No modifications specified')
 
     out_libs: list[str] = []
@@ -391,6 +406,8 @@ def main():
             )
         if args.exposure_10s:
             apply_exposure_10s_mod(lib)
+        if args.force_samsung_camera:
+            apply_force_samsung_camera_mod(lib)
 
         base, _ = os.path.splitext(file.name)
         output_path = f'{base}_patched.so'
@@ -413,6 +430,8 @@ def main():
             mods.append(f'sets hardware level to {args.hardware_level.name}')
         if args.exposure_10s:
             mods.append('unlocks 10s exposure for third-party apps')
+        if args.force_samsung_camera:
+            mods.append('routes third-party requests like the Samsung camera')
 
         create_magisk_module(
             lib_name='hw/' + args.lib_name,

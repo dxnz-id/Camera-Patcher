@@ -30,6 +30,7 @@ jobs:
             --hardware-level LEVEL_3 \
             --enable-cap RAW YUVReprocessing \
             --exposure-10s \
+            --force-samsung-camera \
             --lib-name camera.s5e8835.so \
             --model A35 \
             --android-version 15 \
